@@ -4,11 +4,11 @@ module tb_viterbi;
     localparam integer INF=(1<<W)-1;
     reg clk=0;
     always #5 clk=~clk;
-    reg rst=1, init=0, start=0;
-    reg [4:0] initial_state=0;
+    reg rst=1, load_context=0, start=0;
+    reg [32*W-1:0] initial_metrics=0;
     reg [1:0] received=0;
     reg [127:0] output_table=0;
-    wire busy,done,metric_overflow;
+    wire busy,done,metric_overflow,configured;
     wire [32*W-1:0] metrics;
     wire [31:0] survivors;
     integer model[0:31], best[0:31];
@@ -81,26 +81,35 @@ module tb_viterbi;
             expected_overflow=0;
         end
     endtask
-    task automatic check_initial(input integer s);
+    task automatic check_reset();
         integer j;
         begin
-            if(busy || done || metric_overflow || survivors!==0) $fatal(1,"initial control");
+            if(busy || done || configured || metric_overflow || survivors!==0)
+                $fatal(1,"reset control");
             for(j=0;j<32;j=j+1)
-                if(metrics[j*W +: W] !== W'((j==s)?0:INF)) $fatal(1,"initial metric");
-            reset_model(s);
+                if(metrics[j*W +: W] !== W'(INF)) $fatal(1,"reset metric");
         end
     endtask
-    task automatic initialize_frame(input integer s);
+    // Software/driver presents a packed column and table; hardware copies both.
+    task automatic load_model(input reg [127:0] tab);
+        integer j;
         begin
-            @(negedge clk); init=1; start=1; initial_state=5'(s);
-            @(posedge clk); #1; check_initial(s); // init wins over start
-            @(negedge clk); init=0; start=0;
+            @(negedge clk);
+            for(j=0;j<32;j=j+1) initial_metrics[j*W +: W]=W'(model[j]);
+            output_table=tab; load_context=1; start=1;
+            @(posedge clk); #1;
+            if(busy || done || !configured || metric_overflow || survivors!==0)
+                $fatal(1,"context load priority/control");
+            for(j=0;j<32;j=j+1)
+                if(metrics[j*W +: W] !== W'(model[j])) $fatal(1,"loaded metric %0d",j);
+            if(dut.table_q !== tab) $fatal(1,"loaded table");
+            expected_overflow=0;
+            @(negedge clk); load_context=0; start=0;
+            initial_metrics='1; output_table=~tab;
         end
     endtask
-    task automatic step(input reg [1:0] symbol, input reg [127:0] tab);
-        integer j,k,src,bit_in,dst,encoded,distance_value,cost;
-        reg [32*W-1:0] previous_metrics;
-        reg [31:0] previous_survivors;
+    task automatic reference_step(input reg [1:0] symbol, input reg [127:0] tab);
+        integer j,src,bit_in,dst,encoded,distance_value,cost;
         begin
             // Independent forward traversal of all 64 edges (RTL uses predecessors).
             for(j=0;j<32;j=j+1) best[j]=1000000000;
@@ -122,14 +131,23 @@ module tb_viterbi;
                 if(best[j]>=INF && best[j]!=1000000000) expected_overflow=1;
                 model[j]=(best[j]>=INF)?INF:best[j];
             end
+        end
+    endtask
+    task automatic step(input reg [1:0] symbol, input reg [127:0] tab);
+        integer j,k;
+        reg [32*W-1:0] previous_metrics;
+        reg [31:0] previous_survivors;
+        begin
+            reference_step(symbol,tab);
             previous_metrics=metrics; previous_survivors=survivors;
-            @(negedge clk); received=symbol; output_table=tab; start=1;
+            @(negedge clk); received=symbol; output_table=~tab; start=1;
             @(posedge clk); #1;
             if(!busy || done) $fatal(1,"request acceptance");
             for(k=1;k<=9;k=k+1) begin
                 @(negedge clk);
-                // Busy requests/init ignored, input bus changes must not alter latched request.
-                start=(k==3); init=(k==4); received=~symbol; output_table=~tab;
+                // Busy requests/loads ignored; context and symbol are already latched.
+                start=(k==3); load_context=(k==4); received=~symbol; output_table=~tab;
+                initial_metrics=0;
                 @(posedge clk); #1;
                 if(k<9) begin
                     if(!busy || done) $fatal(1,"early completion at %0d",k);
@@ -141,6 +159,7 @@ module tb_viterbi;
                         if(metrics[j*W +: W] !== W'(model[j]))
                             $fatal(1,"step %0d state %0d got %0d expected %0d",steps,j,metrics[j*W +: W],model[j]);
                     if(survivors!==expected_survivors) $fatal(1,"survivor mismatch");
+                    if(!configured || dut.table_q !== tab) $fatal(1,"context corrupted");
                     if(metric_overflow!==expected_overflow) $fatal(1,"overflow mismatch");
                 end
             end
@@ -149,21 +168,33 @@ module tb_viterbi;
     endtask
     initial begin
         repeat(2) @(posedge clk);
-        #1; check_initial(0);
-        @(negedge clk); rst=0;
+        #1; check_reset();
+        @(negedge clk); rst=0; start=1;
+        repeat(2) begin @(posedge clk); #1; check_reset(); end
+        @(negedge clk); start=0;
         // Example polynomials only: register vector {input,state}, masks octal 53,75.
         for(u=0;u<2;u=u+1) for(p=0;p<32;p=p+1) begin
             test_table[2*(u*32+p)]   = ^(6'((u<<5)|p) & 6'o53);
             test_table[2*(u*32+p)+1] = ^(6'((u<<5)|p) & 6'o75);
         end
+        // Software warm-up: only the reference processes the first K-1 symbols.
+        reset_model(0);
+        if(W>=4) begin
+            for(n=0;n<5;n=n+1) reference_step(2'(n*3+1),test_table);
+            if(expected_overflow) $fatal(1,"software warm-up overflow");
+        end
+        load_model(test_table);
         for(n=0;n<128;n=n+1) step(2'(random_word()),test_table);
-        initialize_frame(17);
+        // Arbitrary imported columns exercise packing, INF, and near-overflow values.
         for(n=0;n<100;n=n+1) begin
             test_table={random_word(),random_word(),random_word(),random_word()};
+            for(p=0;p<32;p=p+1) model[p]=int'(random_word() & 32'(INF));
+            load_model(test_table);
             step(2'(random_word()),test_table);
         end
         // All branches equal: ties and a guaranteed saturation stress sequence.
-        initialize_frame(0);
+        reset_model(0);
+        load_model(0);
         for(n=0;n<40;n=n+1) step(2'b11,128'b0);
         if(W==3 && !metric_overflow) $fatal(1,"overflow test did not reach saturation");
         // Reset during compute aborts the in-flight symbol.
@@ -171,8 +202,10 @@ module tb_viterbi;
         @(negedge clk); start=0;
         repeat(3) @(negedge clk);
         rst=1;
-        @(posedge clk); #1; check_initial(0);
+        @(posedge clk); #1; check_reset();
         @(negedge clk); rst=0;
+        reset_model(0);
+        load_model(0);
         step(0,0);
         @(posedge clk); #1;
         if(done || busy) $fatal(1,"done must pulse for one cycle");

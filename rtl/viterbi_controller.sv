@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
 module viterbi_controller(
-    input wire clk, rst, init, start,
+    input wire clk, rst, load_context, configured, start,
     output wire busy, accept, initialize, compute, commit,
     output reg done,
     output reg [2:0] group_index
@@ -9,8 +9,8 @@ module viterbi_controller(
     localparam [1:0] IDLE=0, COMPUTE=1, COMMIT=2;
     reg [1:0] state;
     assign busy = (state != IDLE);
-    assign initialize = !busy && init;
-    assign accept = !busy && !init && start;
+    assign initialize = !rst && !busy && load_context;
+    assign accept = !rst && !busy && configured && !load_context && start;
     assign compute = (state == COMPUTE);
     assign commit = (state == COMMIT);
     always @(posedge clk) begin

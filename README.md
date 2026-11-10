@@ -29,28 +29,55 @@ be at least 2. Ports use packed vectors for simulator/tool portability.
 
 | Port | Meaning |
 |---|---|
-| `init`, `initial_state[4:0]` | While idle, initialize that state's metric to 0 and all others to infinity |
-| `start` | Accepted on an idle edge if `init` is low; pulse for one cycle |
-| `received[1:0]` | One hard-decision received symbol, latched on acceptance |
-| `output_table[127:0]` | All 64 expected symbols, latched on acceptance |
+| `load_context` | While idle, atomically load both the software metric column and output table; takes priority over start |
+| `initial_metrics[32*METRIC_WIDTH-1:0]` | Software-computed K-1th metric column; state s occupies `[s*METRIC_WIDTH +: METRIC_WIDTH]` |
+| `output_table[127:0]` | All 64 expected symbols; captured only on accepted `load_context` |
+| `start` | Accepted while idle and configured, with `load_context` low; pulse for one cycle |
+| `received[1:0]` | One hard-decision received symbol, latched on accepted start |
+| `configured` | A context has been loaded since reset; does not mean idle or result-valid |
 | `busy` | High from acceptance through computation, low after commit |
 | `done` | One-cycle pulse following commit; results are valid and stable |
 | `metrics[32*METRIC_WIDTH-1:0]` | State s is `metrics[s*METRIC_WIDTH +: METRIC_WIDTH]` |
 | `survivors[31:0]` | Bit s selects predecessor for destination s, as defined below |
-| `metric_overflow` | Sticky saturation indication, cleared by reset or accepted init |
+| `metric_overflow` | Sticky saturation indication, cleared by reset or accepted context load |
 
-Reset initializes state 0. Priority is reset, then idle initialization, then idle
-start. `init` and `start` while busy are ignored, not queued. An asserted `start`
-held until the next idle edge will be accepted again. Deassert it after acceptance.
-The table and received-symbol inputs may change while busy. Initialization can be
-followed by a start on the very next edge. Initialize again before each new frame.
+The former `init` and `initial_state` inputs have been removed. Reset clears
+`configured`, sets every metric to infinity, and clears survivors and overflow.
+It does not choose a starting encoder state. Starts before configuration are ignored.
+Priority is reset, then idle context load, then configured idle start.
+`load_context` and `start` while busy are ignored, not queued. Held requests can
+be accepted on a later idle edge; deassert each after its intended acceptance.
+A context load does not assert `done`; `configured` is set on the loading edge.
+A start may be accepted on the next edge after loading.
+
+Software computes the output table and first five metric columns (K-1=5),
+then presents the fifth column and table and pulses `load_context`. The first
+hardware request is for the sixth symbol. Subsequent starts reuse the local
+output table and preceding hardware result, without reloading either input.
+Reload context before a new frame. Loading clears old pending results, survivors,
+and the hardware overflow flag. Software must reject an already-overflowed input
+column; the core cannot distinguish saturated software values from unreachable states.
+
+The packed ports connect to processor-side staging registers, not directly to a
+single scalar CPU register. At W=16 the column is 512 bits: 16 RV32 words (or 8
+RV64 words). The table is 128 bits: 4 RV32 words (or 2 RV64 words). A future custom
+instruction or MMIO wrapper must assemble these words, drive both packed inputs,
+and issue the atomic load. For RV32/W=16, staging word i contains metric 2*i in
+bits [15:0] and metric 2*i+1 in bits [31:16]; table word i is bits [32*i +: 32].
+No register-file access, bus transactions, or wrapper is implemented by this core.
+The context-load edge is not the complete CPU transfer latency.
+
+Software must save history for the first five steps and each hardware step, then
+perform traceback. It may save metric columns as in the paper or use the compact
+survivor-word approach (including software-generated warm-up survivor words).
+The new load imports metrics only; it does not reconstruct earlier history.
 
 If request acceptance is edge E0, groups 0–7 compute at E1–E8. Commit at E9
 publishes all 32 metrics and survivors atomically and asserts done. The next
 request can be accepted at E10: **9 clock periods acceptance-to-done, 10 clock
 periods minimum between accepted requests**, including the input-load edge.
 The eight compute cycles are not an eight-cycle end-to-end CPU instruction.
-Results remain stable until initialization, reset or the next commit. No output
+Results remain stable until context load, reset or the next commit. No output
 backpressure is provided; capture survivors before the next result replaces them.
 
 ## Trellis and output-table convention
@@ -85,11 +112,12 @@ one extra bit and saturate to infinity instead of wrapping. `metric_overflow`
 indicates that at least one selected finite result reached the reserved value;
 results after this indication must not be treated as an exact Viterbi calculation.
 The flag may assert during compute; inspect it together with `done`.
-There is no normalization. From a zero initial metric, a sufficient safe frame
-bound is `2*N < 2**METRIC_WIDTH - 1`. At width 16, N<=32767 symbols is safe;
-at width 8, N<=127 is safe. These conservative bounds include termination symbols.
-Increase the width for longer frames or add a separately verified normalization
-scheme. Initialization discards all prior path history.
+There is no normalization. If M is the largest finite loaded metric, a sufficient
+bound for N additional symbols is `M + 2*N < 2**METRIC_WIDTH - 1`.
+For a full frame beginning with a zero path metric in software, the conservative
+bound `2*N_total < 2**METRIC_WIDTH - 1` includes software warm-up and termination.
+At width 16, N_total<=32767 is safe. Increase the width for longer frames or add a
+separately verified normalization scheme.
 
 ## Run simulations
 
@@ -100,7 +128,9 @@ sh scripts/test.sh
 ```
 
 The tests compare every state and survivor for example-code and arbitrary tables,
-exercise changing busy inputs, ignored busy commands, initialization priority,
+exercise the five-symbol software handoff (W=16), packed column loads, persistent
+output tables, starts before configuration, changing busy inputs, ignored busy
+commands, context-load priority,
 reset abort, result stability, exact latency, ties, unreachable paths and overflow.
 The narrow-width run deliberately saturates. A fatal assertion gives a nonzero exit.
 
@@ -140,7 +170,8 @@ for embedded processor datapaths,” ASAP 2012, sections III-C and Fig. 8; and t
 supplied graded proposal, “A Lightweight Viterbi Decoding Extension for Embedded
 RISC-V Processors,” by Lindenbaum, Kaarls and Jagadeesh, pp. 1–2.
 The paper motivates local previous-column storage, four compute units and an
-eight-cycle metric-column computation at K=6. Its evaluated accelerator uses
+eight-cycle metric-column computation at K=6. The context-load interface now
+supports the software warm-up and metric-column handoff in Fig. 8. Its evaluated accelerator uses
 soft-decision distances and processor-specific integration. This implementation
 uses the requested hard-decision Hamming distances and a newly documented generic
 interface. It does not reproduce the paper's opcodes, data buses, sub-state mode,
@@ -176,7 +207,7 @@ open build/viterbi_trace.html
 The browser report shows the controller sequence, four branch comparisons, the
 old/current and pending metric tables, survivor decisions, and the 64-entry
 expected-output lookup table. Metrics update; the expected-output table remains
-latched throughout each request. These are not FPGA LUT utilization measurements.
+latched until the next context load. These are not FPGA LUT utilization measurements.
 At E1–E8 each selected group has just been written to pending storage. At E9 the
 new column is published. A dash means no new value for this request yet, not a
 claim that the underlying register has been cleared. Candidate sums are displayed
@@ -191,10 +222,10 @@ python3 scripts/render_trace.py
 
 Changing TRACE overwrites the CSV files. WAVES overwrites the VCD. Omit WAVES if
 only the browser report is needed. Request numbering starts at 1 and continues
-across frame initialization/reset; it is a transaction count, not a frame index.
+across context loads/reset; it is a transaction count, not a frame index.
 The example polynomial inputs are test data, not your MATLAB data.
 
-`sh scripts/test.sh` still runs the original regression without tracing. No
-synthesizable RTL was changed. The trace generator verifies that the observed
+`sh scripts/test.sh` runs the current regression without tracing. The first traced
+request now follows five software-computed columns; it processes symbol six. The trace generator verifies that the observed
 ACS results match the committed output column; the testbench independently
 checks every metric and survivor against its reference algorithm.

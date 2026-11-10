@@ -1,4 +1,33 @@
-# Validation
+# Current validation — software metric-column handoff (2026-11-09)
+
+Ran `sh scripts/test.sh` with Icarus Verilog after changing the context interface:
+
+```
+PASS ACS: 4096 exhaustive cases
+PASS accelerator W=16: 269 columns, all metrics/survivors and timing
+PASS accelerator W=3: 269 columns, all metrics/survivors and timing
+```
+
+The W=16 test computes five warm-up columns in the independent forward-edge
+reference, loads the fifth column plus output table, and checks hardware
+continuation for 128 symbols. The W=3 run starts from a software-supplied seed
+column instead, to isolate deliberate finite-width saturation testing.
+Both widths also check 100 arbitrary imported columns/tables, ties, unreachable
+paths, overflow, load-over-start priority, ignored starts before configuration,
+persistent tables despite input changes, ignored busy loads/starts, atomic
+publication, reset abort, reconfiguration, and nine-period completion latency.
+Each completed column is checked for all 32 metrics and all 32 survivor bits.
+Compilation produced no warnings. The ACS arithmetic is unchanged.
+
+These are simulation-based checks, not formal equivalence. No processor wrapper,
+actual RISC-V program, end-to-end traceback, gem5 integration, Vivado synthesis,
+placement/routing, or physical timing/power measurement was performed.
+
+---
+
+## Historical validation (prior interface)
+
+# Original validation
 
 Executed with Icarus Verilog 12.0 on 2026-11-02 using `sh scripts/test.sh`.
 

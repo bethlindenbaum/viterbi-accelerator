@@ -3,7 +3,7 @@
 // Two register banks. Committed column remains stable throughout computation.
 module viterbi_metric_store #(parameter integer W=16)(
     input wire clk, rst, initialize, compute, commit,
-    input wire [4:0] initial_state,
+    input wire [32*W-1:0] initial_metrics,
     input wire [2:0] group_index,
     input wire [4*W-1:0] next_metrics,
     input wire [3:0] next_survivors,
@@ -22,7 +22,8 @@ module viterbi_metric_store #(parameter integer W=16)(
     always @(posedge clk) begin
         if (rst || initialize) begin
             for (i=0;i<32;i=i+1) begin
-                current[i] <= (i == (rst ? 0 : initial_state)) ? {W{1'b0}} : INF;
+                // Reset does not assume a starting encoder state.
+                current[i] <= rst ? INF : initial_metrics[i*W +: W];
                 pending[i] <= INF;
             end
             survivors <= 0;

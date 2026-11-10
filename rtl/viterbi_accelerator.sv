@@ -3,12 +3,14 @@
 // K=6, rate 1/2, hard-decision metric-update accelerator; see README.
 module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
     input wire clk, rst,
-    input wire init,
-    input wire [4:0] initial_state,
+    // Atomic context load from processor-side staging registers, while idle.
+    input wire load_context,
+    input wire [32*METRIC_WIDTH-1:0] initial_metrics,
     input wire start,
     input wire [1:0] received,
     input wire [127:0] output_table,
     output wire busy, done,
+    output reg configured,
     output wire [32*METRIC_WIDTH-1:0] metrics,
     output wire [31:0] survivors,
     output reg metric_overflow
@@ -20,12 +22,12 @@ module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
     wire [4*METRIC_WIDTH-1:0] next_metrics;
     wire [3:0] decisions, overflows;
     viterbi_controller ctrl(
-        .clk(clk), .rst(rst), .init(init), .start(start), .busy(busy),
+        .clk(clk), .rst(rst), .load_context(load_context), .configured(configured), .start(start), .busy(busy),
         .accept(accept), .initialize(initialize), .compute(compute),
         .commit(commit), .done(done), .group_index(group_index));
     viterbi_metric_store #(.W(METRIC_WIDTH)) storage(
         .clk(clk), .rst(rst), .initialize(initialize), .compute(compute),
-        .commit(commit), .initial_state(initial_state), .group_index(group_index),
+        .commit(commit), .initial_metrics(initial_metrics), .group_index(group_index),
         .next_metrics(next_metrics), .next_survivors(decisions),
         .metrics(metrics), .survivors(survivors));
     always @(posedge clk) begin
@@ -33,10 +35,15 @@ module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
             symbol_q <= 0;
             table_q <= 0;
             metric_overflow <= 0;
+            configured <= 0;
         end else begin
-            if (initialize) metric_overflow <= 0;
+            if (initialize) begin
+                table_q <= output_table;
+                metric_overflow <= 0;
+                configured <= 1;
+            end
             else if (compute && (|overflows)) metric_overflow <= 1;
-            if (accept) begin symbol_q <= received; table_q <= output_table; end
+            if (accept) symbol_q <= received;
         end
     end
     genvar lane;
