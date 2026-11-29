@@ -1,4 +1,31 @@
-# Current validation — software metric-column handoff (2026-11-09)
+# Current validation — survivor address pointer (2026-11-28)
+
+Executed `sh scripts/test.sh` with Icarus Verilog after adding the address pointer:
+
+```
+PASS ACS: 4096 exhaustive cases
+PASS accelerator W=16 A=32: 271 columns, metrics/survivors/addresses and timing
+PASS accelerator W=3 A=32: 271 columns, metrics/survivors/addresses and timing
+PASS accelerator W=16 A=64: 271 columns, metrics/survivors/addresses and timing
+```
+
+The scoreboard checks each completed survivor word and its byte destination,
+including base-first behavior, four-byte strides, arbitrary context reloads,
+external base changes, ignored busy loads, no early address publication, idle
+stability, reset during compute, reconfiguration, and modulo address rollover.
+The 64-bit run loads addresses above 4 GiB to detect truncation. Existing metric,
+survivor, saturation, warm-up handoff, and latency checks remain enabled.
+Compilation produced no warnings. The core latency remains nine periods with a
+minimum ten-period interval between accepted requests.
+
+Verilator was not available on PATH in this environment; the updated regression
+was not run with Verilator. No synthesis or gem5 integration was performed for
+this change. Tests verify address generation, not actual memory writes. Software
+or a processor wrapper still has to store the survivor data at the emitted address.
+
+---
+
+# Historical validation — software metric-column handoff (2026-11-09)
 
 Ran `sh scripts/test.sh` with Icarus Verilog after changing the context interface:
 

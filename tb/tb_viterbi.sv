@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 module tb_viterbi;
     parameter integer W=16;
+    parameter integer A=32;
     localparam integer INF=(1<<W)-1;
     reg clk=0;
     always #5 clk=~clk;
@@ -8,6 +9,10 @@ module tb_viterbi;
     reg [32*W-1:0] initial_metrics=0;
     reg [1:0] received=0;
     reg [127:0] output_table=0;
+    reg [A-1:0] survivor_base_addr=0;
+    reg [A-1:0] test_base=A'(64'h1234567800001000);
+    reg [A-1:0] expected_address=0;
+    wire [A-1:0] address_out;
     wire busy,done,metric_overflow,configured;
     wire [32*W-1:0] metrics;
     wire [31:0] survivors;
@@ -18,7 +23,7 @@ module tb_viterbi;
     reg [31:0] rng=32'h01234567;
     reg [127:0] test_table;
     integer n,p,u,x;
-    viterbi_accelerator #(.METRIC_WIDTH(W)) dut(.*);
+    viterbi_accelerator #(.METRIC_WIDTH(W), .ADDR_WIDTH(A)) dut(.*);
 
     // Optional observation only: +TRACE=N records the first N requests.
     // Sample ACS inputs/results before the active edge updates pending storage.
@@ -84,7 +89,7 @@ module tb_viterbi;
     task automatic check_reset();
         integer j;
         begin
-            if(busy || done || configured || metric_overflow || survivors!==0)
+            if(busy || done || configured || metric_overflow || survivors!==0 || address_out!==0)
                 $fatal(1,"reset control");
             for(j=0;j<32;j=j+1)
                 if(metrics[j*W +: W] !== W'(INF)) $fatal(1,"reset metric");
@@ -96,16 +101,18 @@ module tb_viterbi;
         begin
             @(negedge clk);
             for(j=0;j<32;j=j+1) initial_metrics[j*W +: W]=W'(model[j]);
-            output_table=tab; load_context=1; start=1;
+            output_table=tab; survivor_base_addr=test_base; load_context=1; start=1;
             @(posedge clk); #1;
             if(busy || done || !configured || metric_overflow || survivors!==0)
                 $fatal(1,"context load priority/control");
             for(j=0;j<32;j=j+1)
                 if(metrics[j*W +: W] !== W'(model[j])) $fatal(1,"loaded metric %0d",j);
             if(dut.table_q !== tab) $fatal(1,"loaded table");
+            if(address_out !== test_base) $fatal(1,"base address load");
+            expected_address=test_base;
             expected_overflow=0;
             @(negedge clk); load_context=0; start=0;
-            initial_metrics='1; output_table=~tab;
+            initial_metrics='1; output_table=~tab; survivor_base_addr=~test_base;
         end
     endtask
     task automatic reference_step(input reg [1:0] symbol, input reg [127:0] tab);
@@ -137,32 +144,37 @@ module tb_viterbi;
         integer j,k;
         reg [32*W-1:0] previous_metrics;
         reg [31:0] previous_survivors;
+        reg [A-1:0] previous_address;
         begin
             reference_step(symbol,tab);
             previous_metrics=metrics; previous_survivors=survivors;
+            previous_address=address_out;
             @(negedge clk); received=symbol; output_table=~tab; start=1;
             @(posedge clk); #1;
-            if(!busy || done) $fatal(1,"request acceptance");
+            if(!busy || done || address_out !== previous_address) $fatal(1,"request acceptance");
             for(k=1;k<=9;k=k+1) begin
                 @(negedge clk);
                 // Busy requests/loads ignored; context and symbol are already latched.
                 start=(k==3); load_context=(k==4); received=~symbol; output_table=~tab;
-                initial_metrics=0;
+                initial_metrics=0; survivor_base_addr=A'(32'hdeadbeec);
                 @(posedge clk); #1;
                 if(k<9) begin
-                    if(!busy || done) $fatal(1,"early completion at %0d",k);
-                    if(metrics!==previous_metrics || survivors!==previous_survivors)
+                    if(!busy || done || address_out !== previous_address) $fatal(1,"early completion at %0d",k);
+                    if(metrics!==previous_metrics || survivors!==previous_survivors || address_out!==previous_address)
                         $fatal(1,"partial results exposed");
                 end else begin
                     if(busy || !done) $fatal(1,"expected completion at cycle 9");
                     for(j=0;j<32;j=j+1)
                         if(metrics[j*W +: W] !== W'(model[j]))
                             $fatal(1,"step %0d state %0d got %0d expected %0d",steps,j,metrics[j*W +: W],model[j]);
+                    if(address_out !== expected_address)
+                        $fatal(1,"address mismatch: got %h expected %h",address_out,expected_address);
                     if(survivors!==expected_survivors) $fatal(1,"survivor mismatch");
                     if(!configured || dut.table_q !== tab) $fatal(1,"context corrupted");
                     if(metric_overflow!==expected_overflow) $fatal(1,"overflow mismatch");
                 end
             end
+            expected_address=expected_address+A'(4);
             steps=steps+1;
         end
     endtask
@@ -189,6 +201,7 @@ module tb_viterbi;
         for(n=0;n<100;n=n+1) begin
             test_table={random_word(),random_word(),random_word(),random_word()};
             for(p=0;p<32;p=p+1) model[p]=int'(random_word() & 32'(INF));
+            test_base=A'(64'h1234567800002000)+A'(n*64);
             load_model(test_table);
             step(2'(random_word()),test_table);
         end
@@ -197,6 +210,18 @@ module tb_viterbi;
         load_model(0);
         for(n=0;n<40;n=n+1) step(2'b11,128'b0);
         if(W==3 && !metric_overflow) $fatal(1,"overflow test did not reach saturation");
+        // Byte-address rollover is modulo 2**A; first result uses base, not base+4.
+        reset_model(0);
+        test_base={A{1'b1}}-A'(3);
+        load_model(0);
+        step(0,0);
+        step(0,0);
+        // Published address/data remain stable through idle clock edges.
+        repeat(3) begin
+            @(posedge clk); #1;
+            if(done || busy || address_out !== A'(0) || survivors !== expected_survivors)
+                $fatal(1,"idle output stability");
+        end
         // Reset during compute aborts the in-flight symbol.
         @(negedge clk); start=1;
         @(negedge clk); start=0;
@@ -205,11 +230,12 @@ module tb_viterbi;
         @(posedge clk); #1; check_reset();
         @(negedge clk); rst=0;
         reset_model(0);
+        test_base=A'(64'h1234567800003000);
         load_model(0);
         step(0,0);
         @(posedge clk); #1;
         if(done || busy) $fatal(1,"done must pulse for one cycle");
-        $display("PASS accelerator W=%0d: %0d columns, all metrics/survivors and timing",W,steps);
+        $display("PASS accelerator W=%0d A=%0d: %0d columns, metrics/survivors/addresses and timing",W,A,steps);
         $finish;
     end
     initial begin #100000; $fatal(1,"timeout"); end

@@ -1,11 +1,15 @@
 `timescale 1ns/1ps
 `default_nettype none
 // K=6, rate 1/2, hard-decision metric-update accelerator; see README.
-module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
+module viterbi_accelerator #(
+    parameter integer METRIC_WIDTH=16,
+    parameter integer ADDR_WIDTH=32
+)(
     input wire clk, rst,
     // Atomic context load from processor-side staging registers, while idle.
     input wire load_context,
     input wire [32*METRIC_WIDTH-1:0] initial_metrics,
+    input wire [ADDR_WIDTH-1:0] survivor_base_addr,
     input wire start,
     input wire [1:0] received,
     input wire [127:0] output_table,
@@ -13,6 +17,8 @@ module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
     output reg configured,
     output wire [32*METRIC_WIDTH-1:0] metrics,
     output wire [31:0] survivors,
+    // Byte destination of the published survivor word; qualified by done.
+    output wire [ADDR_WIDTH-1:0] address_out,
     output reg metric_overflow
 );
     wire accept, initialize, compute, commit;
@@ -30,6 +36,9 @@ module viterbi_accelerator #(parameter integer METRIC_WIDTH=16)(
         .commit(commit), .initial_metrics(initial_metrics), .group_index(group_index),
         .next_metrics(next_metrics), .next_survivors(decisions),
         .metrics(metrics), .survivors(survivors));
+    viterbi_address_pointer #(.ADDR_WIDTH(ADDR_WIDTH)) address_pointer(
+        .clk(clk), .rst(rst), .initialize(initialize), .commit(commit),
+        .survivor_base_addr(survivor_base_addr), .address_out(address_out));
     always @(posedge clk) begin
         if (rst) begin
             symbol_q <= 0;

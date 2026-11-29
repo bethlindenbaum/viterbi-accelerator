@@ -13,6 +13,7 @@ instruction encoding, AXI interface or gem5 integration is supplied.
 | `rtl/hamming2.sv` | Two-bit Hamming distance, values 0–2 |
 | `rtl/viterbi_acs.sv` | Extended add/compare/select, ties, infinity and saturation |
 | `rtl/viterbi_controller.sv` | IDLE / eight COMPUTE cycles / COMMIT |
+| `rtl/viterbi_address_pointer.sv` | Context-loaded survivor byte-address pointer; advances four bytes per commit |
 | `rtl/viterbi_metric_store.sv` | Current and pending 32-entry register banks |
 | `rtl/viterbi_accelerator.sv` | Top level, input latches, four ACS instances |
 | `tb/tb_acs.sv` | Exhaustive small-width ACS test |
@@ -25,12 +26,16 @@ instruction encoding, AXI interface or gem5 integration is supplied.
 
 All inputs are synchronous to rising `clk`. `rst` is active-high synchronous reset
 and aborts an in-flight operation. Parameter `METRIC_WIDTH` defaults to 16 and must
-be at least 2. Ports use packed vectors for simulator/tool portability.
+be at least 2. `ADDR_WIDTH` defaults to 32 (matching the reference figure);
+set it to 64 for a full-width RV64 address interface. It must be at least 3.
+Ports use packed vectors for simulator/tool portability.
 
 | Port | Meaning |
 |---|---|
-| `load_context` | While idle, atomically load both the software metric column and output table; takes priority over start |
+| `load_context` | While idle, atomically load the software metric column, output table, and survivor base address; takes priority over start |
 | `initial_metrics[32*METRIC_WIDTH-1:0]` | Software-computed K-1th metric column; state s occupies `[s*METRIC_WIDTH +: METRIC_WIDTH]` |
+| `survivor_base_addr[ADDR_WIDTH-1:0]` | Byte address for the first hardware-produced survivor word; captured on accepted context load |
+| `address_out[ADDR_WIDTH-1:0]` | Byte destination paired with the published `survivors` word; new result qualified by `done` |
 | `output_table[127:0]` | All 64 expected symbols; captured only on accepted `load_context` |
 | `start` | Accepted while idle and configured, with `load_context` low; pulse for one cycle |
 | `received[1:0]` | One hard-decision received symbol, latched on accepted start |
@@ -79,6 +84,62 @@ periods minimum between accepted requests**, including the input-load edge.
 The eight compute cycles are not an eight-cycle end-to-end CPU instruction.
 Results remain stable until context load, reset or the next commit. No output
 backpressure is provided; capture survivors before the next result replaces them.
+
+## Survivor address pointer (added November 28, 2026)
+
+The address pointer adapts the reference figure's ADDRESS_OUT concept to this
+core's one 32-bit survivor word per symbol. Software supplies `survivor_base_addr`
+with the tables on `load_context`. No automatic memory write, address translation,
+allocation, or CPU register-file access is performed by this RTL.
+
+At each commit, `address_out` receives the private next-address value at the same
+edge that `survivors` is published and `done` asserts. The private pointer advances
+by **4 bytes**, regardless of metric width or CPU address width. The published
+address stays paired with its result until the next commit, context load, or reset.
+This avoids accidentally exposing the *next* word's address with the current data.
+
+```
+Context load: survivor_base_addr = B
+Completion 1: address_out = B,     survivors = word for symbol 6
+Completion 2: address_out = B + 4, survivors = word for symbol 7
+Completion 3: address_out = B + 8, survivors = word for symbol 8
+```
+
+If `history[t]` stores decisions for symbol t+1, software supplies the byte address
+of `history[5]`, not `history[0]`, after its five-symbol warm-up. The core does not
+add this offset itself. Software keeps history entries 0 through 4.
+
+Processor-wrapper pseudocode (these are operations, not implemented opcodes):
+
+```
+load_context(output_table, fifth_metric_column, byte_address_of(history[5]))
+for each remaining symbol:
+    start(symbol)
+    await completion
+    capture address_out and survivors as one result
+    store_32_bits(address_out, survivors)
+```
+
+The input base is ignored except on accepted context loads. Idle cycles, symbol
+acceptance, and compute cycles do not advance the pointer. Busy load requests
+are ignored by the controller. Reset clears both pointer registers to zero and
+aborts the request. Reloading context restarts the sequence at the new base.
+On context load, `address_out` displays the base but `done` stays low: this is not
+a completed result. Address arithmetic wraps modulo 2**ADDR_WIDTH. Software must
+supply a four-byte-aligned base and a buffer large enough for every result, without
+wrapping; hardware neither rounds addresses nor checks memory bounds.
+
+There is no memory-store acknowledgment or output backpressure. The wrapper must
+capture each result before replacement; polling software needs the wrapper to
+retain completion status because `done` is only one hardware cycle. Emitting an
+address does not mean the corresponding memory store has completed. The address
+is for survivor data only, not for the 512-bit metric-column output. Choosing
+virtual versus physical addresses and their mapping is the wrapper's responsibility.
+
+The existing `docs/viterbi_hardware_diagram.png` predates this addition. Its new
+block connections are: `survivor_base_addr -> address pointer -> address_out`,
+with `initialize` loading the base and `commit` publishing/advancing the pointer;
+`clk` and `rst` connect as for the other registers. The ACS datapath is unchanged.
 
 ## Trellis and output-table convention
 
@@ -130,8 +191,8 @@ sh scripts/test.sh
 The tests compare every state and survivor for example-code and arbitrary tables,
 exercise the five-symbol software handoff (W=16), packed column loads, persistent
 output tables, starts before configuration, changing busy inputs, ignored busy
-commands, context-load priority,
-reset abort, result stability, exact latency, ties, unreachable paths and overflow.
+commands, context-load priority, survivor address increments and pairing,
+32/64-bit address rollover, idle stability, reset abort, result stability, exact latency, ties, unreachable paths and overflow.
 The narrow-width run deliberately saturates. A fatal assertion gives a nonzero exit.
 
 With a recent Verilator that supports timed SystemVerilog testbenches:
@@ -142,7 +203,7 @@ verilator --binary --timing -Wno-fatal --top-module tb_viterbi --Mdir build/obj_
 ```
 
 Use `-GW=3` for the saturation run; use `--top-module tb_acs` with `tb/tb_acs.sv`
-for the ACS test. `-Wno-fatal` permits lint warnings; review them for your tool
+for the ACS test. Use `-GA=64` to test full-width addresses. `-Wno-fatal` permits lint warnings; review them for your tool
 version. These tests validate metric computation, not BER or a full decoder.
 
 ## Vivado
