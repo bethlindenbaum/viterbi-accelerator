@@ -1,0 +1,28 @@
+Generated with built-in image generation. Initial specification and final correction prompt follow.
+
+Create a clean, publication-quality hardware block diagram of the user's implemented Viterbi accelerator. Scientific educational diagram, white background, black orthogonal arrows, lightly shaded rectangular register blocks, restrained blue shading for compute, generous spacing, sharp readable typography. Landscape high resolution. Remake the architecture illustration conceptually; actual connectivity specified here is authoritative. Title "Viterbi metric-update accelerator". Subtitle "K = 6 • 32 states • rate 1/2 • W = 16". Enclose hardware in a clearly marked top-level boundary "viterbi_accelerator". No CPU block inside this boundary. Layout carefully with minimal crossings.
+
+Show these DATA connections as solid arrows:
+Left external input "received [1:0]" -> "Symbol register / symbol_q / 2 bits" -> "4 parallel ACS lanes". 
+Left external input "output_table [127:0]" -> "Expected-output registers / table_q / 64 × 2 bits" -> selection block "Table selection / 8 symbols" -> 4 parallel ACS lanes, bus label "16 bits".
+Left external input "initial_metrics [511:0]" -> "Current metric bank / current[0:31] / 32 × 16 bits".
+Current metric bank -> selection block "Predecessor selection / 8 metrics" -> 4 parallel ACS lanes, bus label "128 bits".
+In compute box include exact clear text "Each lane: 2 × Hamming distance + 1 × add / compare / select" and four small parallel labels "ACS 0", "ACS 1", "ACS 2", "ACS 3".
+4 parallel ACS lanes -> "Pending metric bank / pending[0:31] / 32 × 16 bits", arrow label "4 new metrics / 64 bits".
+4 parallel ACS lanes -> "Pending survivor register / 32 bits", arrow label "4 decisions".
+Pending metric bank -> Current metric bank with a distinct routed return arrow label "commit: copy all 32 metrics / 512 bits".
+Pending survivor register -> "Survivor output register / 32 bits", arrow label "commit".
+Current metric bank -> right external output "metrics [511:0]".
+Survivor output register -> right external output "survivors [31:0]".
+ACS lanes -> "Sticky overflow flag" -> external output "metric_overflow".
+
+Below the datapath, show control region with block "Controller / IDLE → COMPUTE → COMMIT" accepting external "start", "load_context", and feedback from small "Configured flag" block. Configured flag drives external "configured". Controller drives external "busy, done". Dashed arrows represent control and have readable labels: "accept" to symbol register; "initialize" to table registers, current bank and configured flag (a shared dashed bus with branches is fine); "group_index [2:0]" to selection logic and pending storage; "compute" to pending metrics and pending survivors; "commit" to metric and survivor publication. Avoid excessively tangled wires; group related control targets into labeled bus notes if necessary but don't draw incorrect connections. A small note states "clk, rst → all sequential blocks". Sticky overflow clears on reset/context load and accumulates selected overflow during compute, describe via small note rather than adding wires.
+
+Footer three short lines, clear and readable:
+"Solid: data   Dashed: control"
+"Context load captures table + initial metric column; each start processes one received symbol."
+"8 compute cycles + commit • 9 periods acceptance-to-done • CPU/register-file wrapper and traceback are external."
+Do NOT draw address pointer incrementer, ADDRESS_OUT, OPCODE, HALT, shared DATA_IN, or state-number initial_state. Do NOT show any decoded-bit output. Keep directions exact and legible; correctness more important than decorative detail.
+
+Final correction:
+Edit this diagram to fix ONLY these three wiring errors, preserving all text and remaining layout. 1. DELETE the vertical arrow between Expected-output registers and Symbol register (the leftover 'accept' arrow); no connection exists between those two registers. Remove its 'accept' label. 2. DELETE the vertical arrow from Predecessor selection to Table selection; there is no data connection between those selectors. 3. The bottom return line labelled 'commit: copy all 32 metrics / 512 bits' currently wrongly starts from Pending survivor register. DELETE its connection to Pending survivor register AND delete the upward arrow connecting Pending survivor register to Pending metric bank. Instead start the return line from the RIGHT EDGE of Pending metric bank at x~1280,y~340, route RIGHT into blank space to x~1330, DOWN to y~538, then LEFT along the existing labelled return line to Current metric bank. Where this new vertical line crosses the horizontal survivor output line near y~447 use an obvious bridge/gap to show NO junction. The return must originate ONLY from the Pending METRIC bank and terminate ONLY at the Current METRIC bank. There must be NO wire between pending metric bank and pending survivor register. These three corrections are essential. Keep the already-correct published-current-metrics route. No other changes.
