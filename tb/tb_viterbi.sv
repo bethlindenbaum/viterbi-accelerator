@@ -2,7 +2,7 @@
 module tb_viterbi;
     parameter integer W=16;
     parameter integer A=32;
-    parameter integer ACS_UNITS=4;
+    parameter integer ACS_UNITS=1;
     localparam integer COMPUTE_CYCLES=32/ACS_UNITS;
     localparam integer LATENCY=COMPUTE_CYCLES+1;
     localparam integer INF=(1<<W)-1;
