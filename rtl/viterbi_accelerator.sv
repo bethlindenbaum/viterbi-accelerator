@@ -4,7 +4,7 @@
 module viterbi_accelerator #(
     parameter integer METRIC_WIDTH=16,
     parameter integer ADDR_WIDTH=32,
-    parameter integer ACS_UNITS=4
+    parameter integer ACS_UNITS=32
 )(
     input wire clk, rst,
     // Atomic context load from processor-side staging registers, while idle.
