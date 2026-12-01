@@ -13,6 +13,13 @@ checks all 32 states per request, the lane/cycle assignment, and correspondence
 with committed metrics/survivors. No synthesis or Verilator run was performed.
 Numbers describe RTL clock periods, not achieved frequency or CPU speedup.
 
+Cross-version check: all 256 metrics and survivor decisions in the eight-request
+trace match an independently rerun original `main` (528c849), for every lane count.
+Headless Chrome checks passed all eight requests and every slider phase, lane-card
+counts, state-grid counts, Back/Next controls, no JavaScript errors, and 390-pixel
+viewport overflow checks for all six viewers. The four-lane layout was also
+visually inspected. These HTML pages replay recorded RTL rather than execute it.
+
 Previous validation below describes historical four-lane implementations.
 
 ---
