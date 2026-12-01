@@ -1,11 +1,11 @@
-# ACS lane variant: 4
+# ACS lane variant: 16
 
-Branch: `acs-4`. The top-level RTL and testbench default to 4 ACS units.
+Branch: `acs-16`. The top-level RTL and testbench default to 16 ACS units.
 
 - One update means all 32 destination metrics for one received two-bit symbol.
-- Compute cycles: 8.
-- Acceptance-to-done latency: 9 clock periods (8 compute + 1 commit).
-- Minimum acceptance interval: 10 clock periods.
+- Compute cycles: 2.
+- Acceptance-to-done latency: 3 clock periods (2 compute + 1 commit).
+- Minimum acceptance interval: 4 clock periods.
 - Initial context loading and CPU/memory transfers are additional.
 
 Run `sh scripts/test.sh` to verify arithmetic, survivors, addresses, and timing.
