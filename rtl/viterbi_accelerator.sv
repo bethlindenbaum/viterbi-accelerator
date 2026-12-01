@@ -3,7 +3,8 @@
 // K=6, rate 1/2, hard-decision metric-update accelerator; see README.
 module viterbi_accelerator #(
     parameter integer METRIC_WIDTH=16,
-    parameter integer ADDR_WIDTH=32
+    parameter integer ADDR_WIDTH=32,
+    parameter integer ACS_UNITS=4
 )(
     input wire clk, rst,
     // Atomic context load from processor-side staging registers, while idle.
@@ -22,16 +23,16 @@ module viterbi_accelerator #(
     output reg metric_overflow
 );
     wire accept, initialize, compute, commit;
-    wire [2:0] group_index;
+    wire [4:0] group_index;
     reg [1:0] symbol_q;
     reg [127:0] table_q;
-    wire [4*METRIC_WIDTH-1:0] next_metrics;
-    wire [3:0] decisions, overflows;
-    viterbi_controller ctrl(
+    wire [ACS_UNITS*METRIC_WIDTH-1:0] next_metrics;
+    wire [ACS_UNITS-1:0] decisions, overflows;
+    viterbi_controller #(.ACS_UNITS(ACS_UNITS)) ctrl(
         .clk(clk), .rst(rst), .load_context(load_context), .configured(configured), .start(start), .busy(busy),
         .accept(accept), .initialize(initialize), .compute(compute),
         .commit(commit), .done(done), .group_index(group_index));
-    viterbi_metric_store #(.W(METRIC_WIDTH)) storage(
+    viterbi_metric_store #(.W(METRIC_WIDTH), .ACS_UNITS(ACS_UNITS)) storage(
         .clk(clk), .rst(rst), .initialize(initialize), .compute(compute),
         .commit(commit), .initial_metrics(initial_metrics), .group_index(group_index),
         .next_metrics(next_metrics), .next_survivors(decisions),
@@ -55,10 +56,15 @@ module viterbi_accelerator #(
             if (accept) symbol_q <= received;
         end
     end
+    // Supported lane counts divide the fixed 32-state trellis exactly.
+    initial begin
+        if (!(ACS_UNITS == 1 || ACS_UNITS == 2 || ACS_UNITS == 4 ||
+              ACS_UNITS == 8 || ACS_UNITS == 16 || ACS_UNITS == 32))
+            $fatal(1, "ACS_UNITS must be 1, 2, 4, 8, 16, or 32");
+    end
     genvar lane;
-    generate for(lane=0;lane<4;lane=lane+1) begin: acs_lanes
-        localparam [1:0] LANE = lane;
-        wire [4:0] destination = {group_index, LANE};
+    generate for(lane=0;lane<ACS_UNITS;lane=lane+1) begin: acs_lanes
+        wire [4:0] destination = 5'(int'(group_index)*ACS_UNITS + lane);
         wire [4:0] predecessor_a = {destination[3:0], 1'b0};
         wire [4:0] predecessor_b = {destination[3:0], 1'b1};
         wire [5:0] entry_a = {destination[4], predecessor_a};

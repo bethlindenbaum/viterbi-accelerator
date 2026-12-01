@@ -1,12 +1,12 @@
 `timescale 1ns/1ps
 `default_nettype none
 // Two register banks. Committed column remains stable throughout computation.
-module viterbi_metric_store #(parameter integer W=16)(
+module viterbi_metric_store #(parameter integer W=16, parameter integer ACS_UNITS=4)(
     input wire clk, rst, initialize, compute, commit,
     input wire [32*W-1:0] initial_metrics,
-    input wire [2:0] group_index,
-    input wire [4*W-1:0] next_metrics,
-    input wire [3:0] next_survivors,
+    input wire [4:0] group_index,
+    input wire [ACS_UNITS*W-1:0] next_metrics,
+    input wire [ACS_UNITS-1:0] next_survivors,
     output wire [32*W-1:0] metrics,
     output reg [31:0] survivors
 );
@@ -30,9 +30,9 @@ module viterbi_metric_store #(parameter integer W=16)(
             pending_survivors <= 0;
         end else begin
             if (compute) begin
-                for(i=0;i<4;i=i+1) begin
-                    pending[4*group_index+i] <= next_metrics[i*W +: W];
-                    pending_survivors[4*group_index+i] <= next_survivors[i];
+                for(i=0;i<ACS_UNITS;i=i+1) begin
+                    pending[ACS_UNITS*group_index+i] <= next_metrics[i*W +: W];
+                    pending_survivors[ACS_UNITS*group_index+i] <= next_survivors[i];
                 end
             end
             if (commit) begin

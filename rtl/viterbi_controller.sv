@@ -1,11 +1,12 @@
 `timescale 1ns/1ps
 `default_nettype none
-module viterbi_controller(
+module viterbi_controller #(parameter integer ACS_UNITS=4)(
     input wire clk, rst, load_context, configured, start,
     output wire busy, accept, initialize, compute, commit,
     output reg done,
-    output reg [2:0] group_index
+    output reg [4:0] group_index
 );
+    localparam integer GROUPS=32/ACS_UNITS;
     localparam [1:0] IDLE=0, COMPUTE=1, COMMIT=2;
     reg [1:0] state;
     assign busy = (state != IDLE);
@@ -25,7 +26,7 @@ module viterbi_controller(
                     group_index <= 0;
                     state <= COMPUTE;
                 end
-                COMPUTE: if (group_index == 7) state <= COMMIT;
+                COMPUTE: if (group_index == 5'(GROUPS-1)) state <= COMMIT;
                          else group_index <= group_index + 1'b1;
                 COMMIT: begin state <= IDLE; done <= 1; end
                 default: state <= IDLE;

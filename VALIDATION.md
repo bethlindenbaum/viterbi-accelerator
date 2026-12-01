@@ -1,3 +1,22 @@
+# ACS scaling validation — December 1, 2026
+
+The parameterized design was checked for ACS_UNITS = 1, 2, 4, 8, 16, 32
+with Icarus Verilog. Each count passes 271 columns in each of three configurations:
+W=16/A=32, W=3/A=32, and W=16/A=64. All metrics, survivor bits, addresses,
+completion latency, and consecutive-request intervals are checked. The unchanged
+ACS unit test passes 4,096 exhaustive cases. Compute writes and trace indexing
+scale with the instantiated lane count. Reset interruption occurs before the
+first compute edge, including the single-compute-cycle 32-lane variant.
+
+Each branch's viewer is generated from eight actual RTL requests; the generator
+checks all 32 states per request, the lane/cycle assignment, and correspondence
+with committed metrics/survivors. No synthesis or Verilator run was performed.
+Numbers describe RTL clock periods, not achieved frequency or CPU speedup.
+
+Previous validation below describes historical four-lane implementations.
+
+---
+
 # Current validation — survivor address pointer (2026-11-28)
 
 Executed `sh scripts/test.sh` with Icarus Verilog after adding the address pointer:

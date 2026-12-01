@@ -2,6 +2,9 @@
 module tb_viterbi;
     parameter integer W=16;
     parameter integer A=32;
+    parameter integer ACS_UNITS=4;
+    localparam integer COMPUTE_CYCLES=32/ACS_UNITS;
+    localparam integer LATENCY=COMPUTE_CYCLES+1;
     localparam integer INF=(1<<W)-1;
     reg clk=0;
     always #5 clk=~clk;
@@ -20,10 +23,12 @@ module tb_viterbi;
     reg [31:0] expected_survivors;
     reg expected_overflow;
     integer steps=0;
+    time last_accept=0, last_complete=0;
+    integer min_interval_checks=0;
     reg [31:0] rng=32'h01234567;
     reg [127:0] test_table;
     integer n,p,u,x;
-    viterbi_accelerator #(.METRIC_WIDTH(W), .ADDR_WIDTH(A)) dut(.*);
+    viterbi_accelerator #(.METRIC_WIDTH(W), .ADDR_WIDTH(A), .ACS_UNITS(ACS_UNITS)) dut(.*);
 
     // Optional observation only: +TRACE=N records the first N requests.
     // Sample ACS inputs/results before the active edge updates pending storage.
@@ -35,7 +40,7 @@ module tb_viterbi;
             commit_fd=$fopen("build/commits.csv","w");
             if(!trace_fd || !commit_fd) $fatal(1,"Cannot open trace files; create build/ first");
             $fdisplay(trace_fd,"request,cycle,lane,state,received,pred_a,pred_b,expected_a,expected_b,metric_a,metric_b,distance_a,distance_b,new_metric,survivor,infinity");
-            $fdisplay(commit_fd,"request,state,metric,survivor");
+            $fdisplay(commit_fd,"request,state,metric,survivor,address");
         end
         if ($test$plusargs("WAVES")) begin
             $dumpfile("build/viterbi.vcd");
@@ -48,9 +53,9 @@ module tb_viterbi;
             if(trace_fd && trace_request>0 && trace_request<=trace_limit) begin
                 if(dut.compute) begin
                     $display("TRACE request %0d compute %0d: states %0d-%0d",trace_request,
-                             int'(dut.group_index)+1,4*int'(dut.group_index),4*int'(dut.group_index)+3);
-                    for(tl=0;tl<4;tl=tl+1) begin
-                        ts=4*int'(dut.group_index)+tl;
+                             int'(dut.group_index)+1,ACS_UNITS*int'(dut.group_index),ACS_UNITS*int'(dut.group_index)+ACS_UNITS-1);
+                    for(tl=0;tl<ACS_UNITS;tl=tl+1) begin
+                        ts=ACS_UNITS*int'(dut.group_index)+tl;
                         ta=(ts&15)*2; tbp=ta+1;
                         tea=int'(dut.table_q[2*(32*(ts>>4)+ta) +: 2]);
                         teb=int'(dut.table_q[2*(32*(ts>>4)+tbp) +: 2]);
@@ -66,7 +71,7 @@ module tb_viterbi;
                     // Wait for nonblocking assignments: these are published DUT results.
                     #2;
                     for(ts=0;ts<32;ts=ts+1)
-                        $fdisplay(commit_fd,"%0d,%0d,%0d,%0d",trace_request,ts,metrics[ts*W +: W],survivors[ts]);
+                        $fdisplay(commit_fd,"%0d,%0d,%0d,%0d,%0d",trace_request,ts,metrics[ts*W +: W],survivors[ts],address_out);
                     $display("TRACE request %0d COMMIT: all 32 metrics published; done=%b",trace_request,done);
                 end
             end
@@ -151,19 +156,24 @@ module tb_viterbi;
             previous_address=address_out;
             @(negedge clk); received=symbol; output_table=~tab; start=1;
             @(posedge clk); #1;
+            if(last_complete != 0 && $time-last_complete == 10) begin
+                if($time-last_accept != 10*(LATENCY+1)) $fatal(1,"request interval");
+                min_interval_checks=min_interval_checks+1;
+            end
+            last_accept=$time;
             if(!busy || done || address_out !== previous_address) $fatal(1,"request acceptance");
-            for(k=1;k<=9;k=k+1) begin
+            for(k=1;k<=LATENCY;k=k+1) begin
                 @(negedge clk);
                 // Busy requests/loads ignored; context and symbol are already latched.
-                start=(k==3); load_context=(k==4); received=~symbol; output_table=~tab;
+                start=(k==1); load_context=(k==COMPUTE_CYCLES); received=~symbol; output_table=~tab;
                 initial_metrics=0; survivor_base_addr=A'(32'hdeadbeec);
                 @(posedge clk); #1;
-                if(k<9) begin
+                if(k<LATENCY) begin
                     if(!busy || done || address_out !== previous_address) $fatal(1,"early completion at %0d",k);
                     if(metrics!==previous_metrics || survivors!==previous_survivors || address_out!==previous_address)
                         $fatal(1,"partial results exposed");
                 end else begin
-                    if(busy || !done) $fatal(1,"expected completion at cycle 9");
+                    if(busy || !done) $fatal(1,"expected completion at cycle %0d",LATENCY);
                     for(j=0;j<32;j=j+1)
                         if(metrics[j*W +: W] !== W'(model[j]))
                             $fatal(1,"step %0d state %0d got %0d expected %0d",steps,j,metrics[j*W +: W],model[j]);
@@ -174,6 +184,7 @@ module tb_viterbi;
                     if(metric_overflow!==expected_overflow) $fatal(1,"overflow mismatch");
                 end
             end
+            last_complete=$time;
             expected_address=expected_address+A'(4);
             steps=steps+1;
         end
@@ -225,7 +236,7 @@ module tb_viterbi;
         // Reset during compute aborts the in-flight symbol.
         @(negedge clk); start=1;
         @(negedge clk); start=0;
-        repeat(3) @(negedge clk);
+        // Reset before the first compute edge, even with 32 parallel lanes.
         rst=1;
         @(posedge clk); #1; check_reset();
         @(negedge clk); rst=0;
@@ -235,8 +246,9 @@ module tb_viterbi;
         step(0,0);
         @(posedge clk); #1;
         if(done || busy) $fatal(1,"done must pulse for one cycle");
-        $display("PASS accelerator W=%0d A=%0d: %0d columns, metrics/survivors/addresses and timing",W,A,steps);
+        if(min_interval_checks < 100) $fatal(1,"insufficient interval coverage");
+        $display("PASS accelerator ACS=%0d W=%0d A=%0d: %0d columns; compute=%0d latency=%0d interval=%0d",ACS_UNITS,W,A,steps,COMPUTE_CYCLES,LATENCY,LATENCY+1);
         $finish;
     end
-    initial begin #100000; $fatal(1,"timeout"); end
+    initial begin #1000000; $fatal(1,"timeout"); end
 endmodule

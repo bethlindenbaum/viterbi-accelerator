@@ -1,7 +1,11 @@
 # K=6 hard-decision Viterbi metric accelerator
 
-Synthesizable SystemVerilog for 32 states, rate 1/2, four parallel ACS units
-(each with two 2-bit Hamming-distance units), and eight compute cycles per symbol.
+See [VARIANT.md](VARIANT.md) for this branch's default ACS count and measured cycle counts.
+Open [web/index.html](web/index.html) for its standalone interactive RTL trace viewer.
+
+Synthesizable SystemVerilog for 32 states, rate 1/2, a parameterized number of parallel ACS units
+(each with two 2-bit Hamming-distance units). Supported counts are 1, 2, 4, 8, 16, and 32.
+With L lanes, each symbol takes 32/L compute cycles plus one commit cycle.
 This is a branch/path metric engine. Save the 32 survivor bits after each `done`
 for external traceback; no decoded-bit stream, traceback RAM, CPU wrapper,
 instruction encoding, AXI interface or gem5 integration is supplied.
@@ -12,10 +16,10 @@ instruction encoding, AXI interface or gem5 integration is supplied.
 |---|---|
 | `rtl/hamming2.sv` | Two-bit Hamming distance, values 0–2 |
 | `rtl/viterbi_acs.sv` | Extended add/compare/select, ties, infinity and saturation |
-| `rtl/viterbi_controller.sv` | IDLE / eight COMPUTE cycles / COMMIT |
+| `rtl/viterbi_controller.sv` | IDLE / 32 divided by ACS_UNITS compute cycles / COMMIT |
 | `rtl/viterbi_address_pointer.sv` | Context-loaded survivor byte-address pointer; advances four bytes per commit |
 | `rtl/viterbi_metric_store.sv` | Current and pending 32-entry register banks |
-| `rtl/viterbi_accelerator.sv` | Top level, input latches, four ACS instances |
+| `rtl/viterbi_accelerator.sv` | Top level, input latches, ACS_UNITS ACS instances |
 | `tb/tb_acs.sv` | Exhaustive small-width ACS test |
 | `tb/tb_viterbi.sv` | Independent forward-edge reference model and protocol tests |
 | `scripts/test.sh` | Run Icarus tests |
@@ -77,13 +81,29 @@ perform traceback. It may save metric columns as in the paper or use the compact
 survivor-word approach (including software-generated warm-up survivor words).
 The new load imports metrics only; it does not reconstruct earlier history.
 
-If request acceptance is edge E0, groups 0–7 compute at E1–E8. Commit at E9
-publishes all 32 metrics and survivors atomically and asserts done. The next
-request can be accepted at E10: **9 clock periods acceptance-to-done, 10 clock
-periods minimum between accepted requests**, including the input-load edge.
-The eight compute cycles are not an eight-cycle end-to-end CPU instruction.
-Results remain stable until context load, reset or the next commit. No output
-backpressure is provided; capture survivors before the next result replaces them.
+For L=`ACS_UNITS`, let G=32/L. A request accepted at E0 computes groups at
+E1 through EG, then commits at E(G+1). The next request may be accepted at E(G+2).
+Thus latency is **32/L + 1 clock periods**, and the minimum accepted-request
+interval is **32/L + 2 clock periods**. These timings exclude initial context
+loading, CPU transfers, software, and traceback. Results remain stable until
+context load, reset, or the next commit; there is no output backpressure.
+
+| ACS units | Compute cycles per 32-state column | Acceptance-to-done periods | Minimum request interval |
+|---:|---:|---:|---:|
+| 1 | 32 | 33 | 34 |
+| 2 | 16 | 17 | 18 |
+| 4 | 8 | 9 | 10 |
+| 8 | 4 | 5 | 6 |
+| 16 | 2 | 3 | 4 |
+| 32 | 1 | 2 | 3 |
+
+The lane count changes generated hardware, not just a timing constant. The ACS
+instances, intermediate buses, pending write loop, group indexing, and controller
+termination all scale together. Selection handles destination = group*L + lane;
+32 lanes require no destination group bits. Each branch sets the default in both
+the top-level RTL and testbench. Override the top parameter to synthesize another
+supported count. More lanes do not guarantee proportional wall-time speedup:
+frequency, mux/fanout costs, physical area, and system overhead require measurement.
 
 ## Survivor address pointer (added November 28, 2026)
 
@@ -136,7 +156,8 @@ address does not mean the corresponding memory store has completed. The address
 is for survivor data only, not for the 512-bit metric-column output. Choosing
 virtual versus physical addresses and their mapping is the wrapper's responsibility.
 
-The existing `docs/viterbi_hardware_diagram.png` predates this addition. Its new
+The existing `docs/viterbi_hardware_diagram.png` illustrates the old four-lane
+version and predates this addition; it is not a schematic for other lane counts. Its new
 block connections are: `survivor_base_addr -> address pointer -> address_out`,
 with `initialize` loading the base and `commit` publishing/advancing the pointer;
 `clk` and `rst` connect as for the other registers. The ACS datapath is unchanged.
@@ -253,7 +274,7 @@ Requires Icarus Verilog (`iverilog` and `vvp`) and Python 3. It runs the existin
 
 - `build/viterbi_trace.html`: self-contained interactive report; double-click to
   open in a browser. Select a request and use Next/Back or the cycle slider.
-- `build/acs_trace.csv`: four actual ACS results per compute edge, with
+- `build/acs_trace.csv`: all active ACS results per compute edge, with
   predecessor metrics, expected symbols, Hamming distances and survivor choices.
 - `build/commits.csv`: all 32 published metrics and survivors after each commit.
 - `build/viterbi.vcd`: waveforms for the complete 16-bit test run. Open in a VCD
@@ -265,12 +286,12 @@ On macOS, after the script finishes:
 open build/viterbi_trace.html
 ```
 
-The browser report shows the controller sequence, four branch comparisons, the
+The browser report shows the controller sequence, the parallel branch comparisons, the
 old/current and pending metric tables, survivor decisions, and the 64-entry
 expected-output lookup table. Metrics update; the expected-output table remains
 latched until the next context load. These are not FPGA LUT utilization measurements.
-At E1–E8 each selected group has just been written to pending storage. At E9 the
-new column is published. A dash means no new value for this request yet, not a
+At E1 through E(32/L), each selected group has just been written to pending
+storage. At E(32/L+1), the new column is published. A dash means no new value for this request yet, not a
 claim that the underlying register has been cleared. Candidate sums are displayed
 before saturation, and INF denotes the reserved all-ones metric.
 
