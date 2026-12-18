@@ -1,12 +1,149 @@
-# K=6 hard-decision Viterbi metric accelerator
+# Viterbi decoding accelerator for embedded RISC-V processors
 
-Synthesizable SystemVerilog for 32 states, rate 1/2, four parallel ACS units
-(each with two 2-bit Hamming-distance units), and eight compute cycles per symbol.
-This is a branch/path metric engine. Save the 32 survivor bits after each `done`
-for external traceback; no decoded-bit stream, traceback RAM, CPU wrapper,
-instruction encoding, AXI interface or gem5 integration is supplied.
+[Final report (PDF)](docs/final-report.pdf) · [Presentation slides (PDF)](docs/final-presentation.pdf) · [RTL validation results](VALIDATION.md)
 
-## Files
+How much parallel hardware is useful when software still handles initialization and traceback?
+For our Duke ECE 552 project, we built a SystemVerilog accelerator for the inner loop of a
+32-state, rate-1/2 Viterbi decoder (constraint length K = 6). We compared six designs with
+one to 32 parallel add-compare-select (ACS) units.
+
+**Four ACS units gave us the best balance of speed and area.** Across four EEMBC datasets,
+the four-unit design achieved **6.20× to 7.12× modeled whole-program speedup** over software alone.
+On the Gettysburg Address dataset, expanding from four to 32 units saved another 7.5% of
+program cycles but increased synthesized accelerator area by 52.7%.
+
+## How decoding works
+
+1. **Software initializes the trellis.** It builds the expected-symbol table, processes the first five received symbols, and hands the resulting path metrics to the accelerator.
+2. **Hardware updates all 32 states for each subsequent symbol.** Each ACS unit computes two Hamming distances, adds them to the predecessor path metrics, and selects the lower-cost path. The core retains the new metrics locally and publishes a 32-bit word of survivor decisions with its destination address.
+3. **Software reconstructs the message.** The caller saves the survivor words and traces the winning path backward to recover the decoded bits.
+
+[View the four-ACS hardware diagram](docs/viterbi_hardware_diagram_with_address.png)
+
+The default branch contains the four-ACS RTL, standalone testbenches, and trace viewer.
+The six variants live on branches `acs-1`, `acs-2`, `acs-4`, `acs-8`, `acs-16`, and `acs-32`.
+The final report includes the software and gem5 implementation details.
+
+## Functional verification
+
+- **Standalone RTL.** The ACS testbench passed 4,096 exhaustive small-width cases. An independent trellis model checked all 32 metrics and survivor decisions over 271 column updates per configuration. We tested 16-bit metrics with 32- and 64-bit addresses and 3-bit metrics with 32-bit addresses to exercise saturation.
+- **End-to-end decoding.** Aashika Jagadeesh integrated the four-ACS RTL into the EEMBC Viterbi benchmark using a Verilator-generated C++ model. After software traceback, the decoded bits matched the benchmark reference outputs. This end-to-end check covered the four-ACS design only.
+
+The [EEMBC verification harness](https://github.com/bethlindenbaum/eembc-ece-552-full-harness/tree/verilator-and-hamming)
+is a private copy of [Aashika's benchmark integration](https://github.com/aashikajaggy/eembc-ece-552-full-harness/tree/verilator-and-hamming).
+Access requires repository permission.
+
+## Performance and ASIC synthesis
+
+We compared the software-only decoder with a behavioral model of two custom RISC-V instructions
+in gem5's in-order MinorCPU. `VITCFG` loads the initial context and `VITSTEP` processes one symbol.
+We modeled each step as 32 divided by the ACS count in compute cycles plus one commit cycle.
+The table compares whole-program performance on EEMBC's Gett dataset against a software baseline
+of 676,637,616 cycles.
+
+| ACS units | VITSTEP cycles | Program cycles | Speedup | Cell area (µm²) |
+|---:|---:|---:|---:|---:|
+| 1 | 33 | 119,518,105 | 5.66× | 23,724.96 |
+| 2 | 17 | 103,198,220 | 6.56× | 24,129.12 |
+| **4** | **9** | **95,038,113** | **7.12×** | **25,186.08** |
+| 8 | 5 | 90,958,118 | 7.44× | 27,108.48 |
+| 16 | 3 | 88,921,990 | 7.61× | 30,385.44 |
+| 32 | 2 | 87,907,381 | 7.70× | 38,457.60 |
+
+With four units, the other datasets yielded 6.70× on Toggle, 6.61× on Ones, and 6.20× on Zeros.
+More ACS units shorten the metric update, while initialization, commit, and traceback still take time.
+
+**Cadence Genus** synthesized the accelerator alone using a TSMC 65 nm library and a 370 MHz
+clock target. The four-unit design used 5,114 cells. Its 3.5 mW vectorless power estimate assumes
+switching activity. The area and power figures exclude the processor and physical layout.
+
+**Clock assumptions matter.** The gem5 results assume a common 1 GHz clock for the CPU and
+instruction model. The 370 MHz synthesis target is separate. With a 1 GHz CPU and a 370 MHz
+accelerator, the report estimates a Gett speedup of 6.08× for four units.
+
+## Project team
+
+- **Beth Lindenbaum** designed and implemented the RTL, survivor address pointer, six ACS configurations, self-checking testbenches, and hardware visualization.
+- **Aashika Jagadeesh** developed benchmark preprocessing and traceback software and integrated Verilator for end-to-end validation.
+- **Mia Kaarls** implemented the gem5 instructions, measured benchmark performance, and ran Cadence Genus synthesis and physical characterization.
+
+## Run the RTL tests
+
+From the repository root with Icarus Verilog on PATH:
+
+```sh
+sh scripts/test.sh
+```
+
+The tests compare every state and survivor for example-code and arbitrary tables,
+exercise the five-symbol software handoff (W=16), packed column loads, persistent
+output tables, starts before configuration, changing busy inputs, ignored busy
+commands, context-load priority, survivor address increments and pairing,
+32/64-bit address rollover, idle stability, reset abort, result stability, exact latency, ties, unreachable paths and overflow.
+The narrow-width run deliberately saturates. A fatal assertion gives a nonzero exit.
+
+With a recent Verilator that supports timed SystemVerilog testbenches:
+
+```sh
+verilator --binary --timing -Wno-fatal --top-module tb_viterbi --Mdir build/obj_dir rtl/*.sv tb/tb_viterbi.sv
+./build/obj_dir/Vtb_viterbi
+```
+
+Use `-GW=3` for the saturation run; use `--top-module tb_acs` with `tb/tb_acs.sv`
+for the ACS test. Use `-GA=64` to test full-width addresses. `-Wno-fatal` permits lint warnings; review them for your tool
+version. These tests validate metric computation, not BER or a full decoder.
+
+## Visualize metric-table updates
+
+From this folder run:
+
+```sh
+sh scripts/visualize.sh
+```
+
+Requires Icarus Verilog (`iverilog` and `vvp`) and Python 3. It runs the existing
+16-bit self-checking testbench, records the first eight requests, and generates:
+
+- `build/viterbi_trace.html`: self-contained interactive report; double-click to
+  open in a browser. Select a request and use Next/Back or the cycle slider.
+- `build/acs_trace.csv`: four actual ACS results per compute edge, with
+  predecessor metrics, expected symbols, Hamming distances and survivor choices.
+- `build/commits.csv`: all 32 published metrics and survivors after each commit.
+- `build/viterbi.vcd`: waveforms for the complete 16-bit test run. Open in a VCD
+  viewer if desired; no waveform viewer is needed for the HTML report.
+
+On macOS, after the script finishes:
+
+```sh
+open build/viterbi_trace.html
+```
+
+The browser report shows the controller sequence, four branch comparisons, the
+old/current and pending metric tables, survivor decisions, and the 64-entry
+expected-output lookup table. Metrics update; the expected-output table remains
+latched until the next context load. These are not FPGA LUT utilization measurements.
+At E1–E8 each selected group has just been written to pending storage. At E9 the
+new column is published. A dash means no new value for this request yet, not a
+claim that the underlying register has been cleared. Candidate sums are displayed
+before saturation, and INF denotes the reserved all-ones metric.
+
+To record a different number of requests, after compiling with visualize.sh:
+
+```sh
+vvp build/visualize +TRACE=16 +WAVES
+python3 scripts/render_trace.py
+```
+
+Changing TRACE overwrites the CSV files. WAVES overwrites the VCD. Omit WAVES if
+only the browser report is needed. Request numbering starts at 1 and continues
+across context loads/reset; it is a transaction count, not a frame index.
+
+`sh scripts/test.sh` runs the current regression without tracing. The first traced
+request now follows five software-computed columns; it processes symbol six. The trace generator verifies that the observed
+ACS results match the committed output column; the testbench independently
+checks every metric and survivor against its reference algorithm.
+
+## RTL file guide
 
 | File | Purpose |
 |---|---|
@@ -19,7 +156,6 @@ instruction encoding, AXI interface or gem5 integration is supplied.
 | `tb/tb_acs.sv` | Exhaustive small-width ACS test |
 | `tb/tb_viterbi.sv` | Independent forward-edge reference model and protocol tests |
 | `scripts/test.sh` | Run Icarus tests |
-| `scripts/synth.tcl` | Vivado out-of-context synthesis and reports |
 | `VALIDATION.md` | Checks performed on this delivery |
 
 ## Interface and timing
@@ -46,7 +182,7 @@ Ports use packed vectors for simulator/tool portability.
 | `survivors[31:0]` | Bit s selects predecessor for destination s, as defined below |
 | `metric_overflow` | Sticky saturation indication, cleared by reset or accepted context load |
 
-The former `init` and `initial_state` inputs have been removed. Reset clears
+Reset clears
 `configured`, sets every metric to infinity, and clears survivors and overflow.
 It does not choose a starting encoder state. Starts before configuration are ignored.
 Priority is reset, then idle context load, then configured idle start.
@@ -75,7 +211,7 @@ The context-load edge is not the complete CPU transfer latency.
 Software must save history for the first five steps and each hardware step, then
 perform traceback. It may save metric columns as in the paper or use the compact
 survivor-word approach (including software-generated warm-up survivor words).
-The new load imports metrics only; it does not reconstruct earlier history.
+The context load imports no survivor history; it does not reconstruct earlier history.
 
 If request acceptance is edge E0, groups 0–7 compute at E1–E8. Commit at E9
 publishes all 32 metrics and survivors atomically and asserts done. The next
@@ -85,7 +221,7 @@ The eight compute cycles are not an eight-cycle end-to-end CPU instruction.
 Results remain stable until context load, reset or the next commit. No output
 backpressure is provided; capture survivors before the next result replaces them.
 
-## Survivor address pointer (added November 28, 2026)
+## Survivor address pointer
 
 The address pointer adapts the reference figure's ADDRESS_OUT concept to this
 core's one 32-bit survivor word per symbol. Software supplies `survivor_base_addr`
@@ -136,14 +272,9 @@ address does not mean the corresponding memory store has completed. The address
 is for survivor data only, not for the 512-bit metric-column output. Choosing
 virtual versus physical addresses and their mapping is the wrapper's responsibility.
 
-The existing `docs/viterbi_hardware_diagram.png` predates this addition. Its new
-block connections are: `survivor_base_addr -> address pointer -> address_out`,
-with `initialize` loading the base and `commit` publishing/advancing the pointer;
-`clk` and `rst` connect as for the other registers. The ACS datapath is unchanged.
-
 ## Trellis and output-table convention
 
-This package fixes an explicit convention; adapt MATLAB/software tables to it.
+Software and RTL must use the same state numbering and symbol order.
 State is the previous five input bits, newest at bit 4. With input bit u:
 
 ```
@@ -180,121 +311,9 @@ bound `2*N_total < 2**METRIC_WIDTH - 1` includes software warm-up and terminatio
 At width 16, N_total<=32767 is safe. Increase the width for longer frames or add a
 separately verified normalization scheme.
 
-## Run simulations
+## Architectural reference
 
-From the extracted folder with Icarus Verilog on PATH:
-
-```sh
-sh scripts/test.sh
-```
-
-The tests compare every state and survivor for example-code and arbitrary tables,
-exercise the five-symbol software handoff (W=16), packed column loads, persistent
-output tables, starts before configuration, changing busy inputs, ignored busy
-commands, context-load priority, survivor address increments and pairing,
-32/64-bit address rollover, idle stability, reset abort, result stability, exact latency, ties, unreachable paths and overflow.
-The narrow-width run deliberately saturates. A fatal assertion gives a nonzero exit.
-
-With a recent Verilator that supports timed SystemVerilog testbenches:
-
-```sh
-verilator --binary --timing -Wno-fatal --top-module tb_viterbi --Mdir build/obj_dir rtl/*.sv tb/tb_viterbi.sv
-./build/obj_dir/Vtb_viterbi
-```
-
-Use `-GW=3` for the saturation run; use `--top-module tb_acs` with `tb/tb_acs.sv`
-for the ACS test. Use `-GA=64` to test full-width addresses. `-Wno-fatal` permits lint warnings; review them for your tool
-version. These tests validate metric computation, not BER or a full decoder.
-
-## End-to-end functional verification
-
-The [EEMBC verification harness](https://github.com/bethlindenbaum/eembc-ece-552-full-harness/tree/verilator-and-hamming)
-is in a separate private repository (access required). Aashika Jagadeesh
-adapted the EEMBC Viterbi benchmark to run the four-ACS RTL through Verilator
-and check the decoded output against EEMBC's reference data. The link points
-to a copy of [her original work](https://github.com/aashikajaggy/eembc-ece-552-full-harness/tree/verilator-and-hamming).
-
-## Vivado
-
-Add only `rtl/*.sv` as design sources, select `viterbi_accelerator` as synthesis
-top, and add the testbenches as simulation-only sources. Select `tb_viterbi` for
-simulation. Run behavioral simulation for at least 100 us or until `$finish`.
-For batch synthesis, replace the part name and clock period with your own:
-
-```sh
-vivado -mode batch -source scripts/synth.tcl -tclargs YOUR_FPGA_PART 10.0
-```
-
-This creates synthesis utilization/timing reports under `build/`. The period is
-in ns and is a target, not a measured maximum frequency. The design uses registers
-and multiplexers for multiport metric access; it does not assume BRAM inference.
-The wide external table and metric ports are integration signals, not a proposed
-physical pinout. Set system I/O delays/constraints and run placement/routing in
-an actual integration before claiming timing, area or power results.
-
-## Architectural sources and scope
-
-Context: supplied `Viterbi_Accelerator.pdf`, Azhar et al., “Viterbi accelerator
-for embedded processor datapaths,” ASAP 2012, sections III-C and Fig. 8; and the
-supplied graded proposal, “A Lightweight Viterbi Decoding Extension for Embedded
-RISC-V Processors,” by Lindenbaum, Kaarls and Jagadeesh, pp. 1–2.
-The paper motivates local previous-column storage, four compute units and an
-eight-cycle metric-column computation at K=6. The context-load interface now
-supports the software warm-up and metric-column handoff in Fig. 8. Its evaluated accelerator uses
-soft-decision distances and processor-specific integration. This implementation
-uses the requested hard-decision Hamming distances and a newly documented generic
-interface. It does not reproduce the paper's opcodes, data buses, sub-state mode,
-software overheads, physical measurements or processor speedup claims. The
-proposal provides the project context; the current request defines this deliverable.
-
-
-## Visualize metric-table updates (added November 3, 2026)
-
-From this folder run:
-
-```sh
-sh scripts/visualize.sh
-```
-
-Requires Icarus Verilog (`iverilog` and `vvp`) and Python 3. It runs the existing
-16-bit self-checking testbench, records the first eight requests, and generates:
-
-- `build/viterbi_trace.html`: self-contained interactive report; double-click to
-  open in a browser. Select a request and use Next/Back or the cycle slider.
-- `build/acs_trace.csv`: four actual ACS results per compute edge, with
-  predecessor metrics, expected symbols, Hamming distances and survivor choices.
-- `build/commits.csv`: all 32 published metrics and survivors after each commit.
-- `build/viterbi.vcd`: waveforms for the complete 16-bit test run. Open in a VCD
-  viewer if desired; no waveform viewer is needed for the HTML report.
-
-On macOS, after the script finishes:
-
-```sh
-open build/viterbi_trace.html
-```
-
-The browser report shows the controller sequence, four branch comparisons, the
-old/current and pending metric tables, survivor decisions, and the 64-entry
-expected-output lookup table. Metrics update; the expected-output table remains
-latched until the next context load. These are not FPGA LUT utilization measurements.
-At E1–E8 each selected group has just been written to pending storage. At E9 the
-new column is published. A dash means no new value for this request yet, not a
-claim that the underlying register has been cleared. Candidate sums are displayed
-before saturation, and INF denotes the reserved all-ones metric.
-
-To record a different number of requests, after compiling with visualize.sh:
-
-```sh
-vvp build/visualize +TRACE=16 +WAVES
-python3 scripts/render_trace.py
-```
-
-Changing TRACE overwrites the CSV files. WAVES overwrites the VCD. Omit WAVES if
-only the browser report is needed. Request numbering starts at 1 and continues
-across context loads/reset; it is a transaction count, not a frame index.
-The example polynomial inputs are test data, not your MATLAB data.
-
-`sh scripts/test.sh` runs the current regression without tracing. The first traced
-request now follows five software-computed columns; it processes symbol six. The trace generator verifies that the observed
-ACS results match the committed output column; the testbench independently
-checks every metric and survivor against its reference algorithm.
+Azhar et al., “Viterbi accelerator for embedded processor datapaths” (ASAP 2012, Fig. 8),
+inspired the local metric storage and four-unit architecture. Our design uses hard-decision
+Hamming distances and a software-loaded context. The [final report](docs/final-report.pdf)
+discusses the differences from the paper's soft-decision implementation.
