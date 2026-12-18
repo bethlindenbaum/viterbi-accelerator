@@ -206,6 +206,14 @@ Use `-GW=3` for the saturation run; use `--top-module tb_acs` with `tb/tb_acs.sv
 for the ACS test. Use `-GA=64` to test full-width addresses. `-Wno-fatal` permits lint warnings; review them for your tool
 version. These tests validate metric computation, not BER or a full decoder.
 
+## End-to-end functional verification
+
+The [EEMBC verification harness](https://github.com/bethlindenbaum/eembc-ece-552-full-harness/tree/verilator-and-hamming)
+is in a separate private repository (access required). Aashika Jagadeesh
+adapted the EEMBC Viterbi benchmark to run the four-ACS RTL through Verilator
+and check the decoded output against EEMBC's reference data. The link points
+to a copy of [her original work](https://github.com/aashikajaggy/eembc-ece-552-full-harness/tree/verilator-and-hamming).
+
 ## Vivado
 
 Add only `rtl/*.sv` as design sources, select `viterbi_accelerator` as synthesis
